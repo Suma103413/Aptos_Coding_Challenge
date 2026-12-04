@@ -1,0 +1,98 @@
+# DECISIONS.md: one entry per decision (append only)
+
+Format: ID | Decision | Why | Alternatives rejected | Risk that remains | Status
+
+## D-001 Problem choice: P1 (inventory reservation and allocation)
+Why: I like it; hard core maps well onto Postgres; worked examples are precise.
+Fallback was P3 (promotion engine). Decision locked after hour 1, no switching.
+Status: LOCKED
+
+## D-002 Stack: Python 3.12 + FastAPI + psycopg3 (raw SQL) + Postgres 16, docker compose
+Why: I am fluent in Python; raw SQL keeps concurrency behaviour visible and explainable line by line
+(an ORM would hide the exact UPDATE statements the panel will ask about).
+Rejected: Redis locks (extra failure mode, can't be atomic with DB), Node/Java (less comfortable).
+Status: LOCKED
+
+## D-003 Zero oversell = row-level atomic conditional UPDATE, no global lock
+`UPDATE inventory SET available=available-:q, reserved=reserved+:q WHERE sku=:s AND node=:n AND available-safety_stock >= :q`
+Check rows affected = 1. Postgres row lock serialises only writers of the SAME (sku,node) row.
+Plus DB CHECK constraints: `available >= safety_stock`, `reserved >= 0`, `sold >= 0`, `available+reserved+sold = initial`.
+So even a code bug cannot silently oversell: the database rejects it.
+Multi-line carts: touch rows in sorted (sku,node) order to avoid deadlocks; one transaction, all-or-nothing.
+Rejected: SELECT then UPDATE (race), global table lock (forbidden), Redis counters (split brain with DB).
+Risk: hot SKU = contention on one row (handled in Level 3 via sharded counters, only if time).
+Status: LOCKED
+
+## D-004 Stock is held at NODE level at reservation time (PROPOSED, needs confirmation)
+Problem: DoD invariant is per SKU AND node, but PDF lists "allocate" after payment.
+Decision: `POST /reservations` runs the allocator and holds specific units at specific nodes
+(reservation_lines has sku,node,qty). The checkout "allocate" step then converts reserved -> sold at those
+nodes and creates shipments. So allocation quality is decided at reservation time; payment can't fail because
+of stock.
+Rejected: pooled hold per SKU then pick nodes after payment (breaks per-node invariant, and after payment
+there might be no good node combination left, forcing refund).
+Risk: optimal plan can go stale if other carts take stock between reserve and checkout; mitigated because
+the hold itself already took the stock.
+Status: PROPOSED
+
+## D-005 Expiry without API calls
+Background sweeper loop in each replica: `SELECT ... WHERE status='ACTIVE' AND expires_at < now() FOR UPDATE SKIP LOCKED`,
+release stock, mark EXPIRED. Safe to run on both replicas at once (SKIP LOCKED). Reads also treat expired-but-unswept
+holds correctly (sweeper lag is only a delay, never a correctness issue because stock numbers come from rows, and
+checkout re-validates `expires_at`).
+Checkout flips reservation ACTIVE -> CONFIRMED atomically (conditional update on status and expires_at), so the
+sweeper cannot expire a hold that checkout is already using.
+Status: LOCKED
+
+## D-006 Checkout saga persisted as a state machine in Postgres
+Table `sagas` (state, step data, lease_owner, lease_until, attempts). Every state transition is a committed DB write
+BEFORE the side effect is repeated or relied on. Recovery worker on each replica claims sagas whose lease expired
+using `FOR UPDATE SKIP LOCKED`, and resumes from the persisted state. Each step is idempotent (payment uses
+deterministic key = order id; stock moves guarded by status checks).
+States: STARTED, RESERVATION_CONFIRMED, PAYMENT_PENDING, PAYMENT_UNKNOWN, PAID, ALLOCATING, COMPLETED,
+PAYMENT_DECLINED, RELEASING, FAILED.
+Answers "who resumes after kill -9?": whichever replica's recovery worker sees the expired lease first.
+Status: LOCKED
+
+## D-007 Payment UNKNOWN is a first-class state
+On timeout: set PAYMENT_UNKNOWN, KEEP stock held (don't release, don't confirm). Reconciler asks the provider
+"what happened to payment key X?" (same deterministic key, so provider can answer and a re-charge can never
+double charge). Charged -> continue to allocation. Not charged -> release stock, state FAILED/PAYMENT_DECLINED.
+Still unknown after deadline (e.g. 10 min) -> request void at provider, then release; flagged for manual review.
+Risk: stock held longer during provider outage; accepted (safer than oversell or double charge).
+Status: LOCKED (deadline value tunable)
+
+## D-008 Distances: request carries customer location; distance computed with haversine from node lat/lng
+ASSUMPTION (not stated in PDF). Harness examples use fixed km values, so also support an explicit
+`node_distances` override in harness data. Document as assumption in DESIGN.md.
+Status: ASSUMPTION
+
+## D-009 Allocation algorithm: exact search with bound, greedy fallback
+Candidate nodes pruned first (nodes that hold >= 1 needed unit above safety stock). Search over node subsets in
+increasing size k = 1,2,3...: first k that can fully cover the cart = minimum shipments; among all covers of that k,
+choose lowest total distance; tie-break deterministic (lower node id). Bounded by max subset size and a time
+limit (e.g. 50 ms); on timeout fall back to greedy set-cover and mark `allocation_mode=greedy_fallback`.
+Cost: C(n,k) subsets, pruned by per-node coverage; typical n is small after pruning.
+Greedy baseline is implemented separately so the harness can print split-shipment rate of both.
+Status: LOCKED (details at Step 9)
+
+## D-010 Idempotency
+Table `idempotency_keys(key, endpoint, request_hash, status, response_code, response_body, lease_until)`.
+First caller INSERTs atomically (ON CONFLICT DO NOTHING). Loser: if DONE -> return stored response;
+if IN_PROGRESS -> wait/poll until DONE (bounded), or take over if lease is stale (crashed replica).
+Same key + different body -> 422. Response stored in the same transaction that commits the result.
+Status: LOCKED
+
+## D-011 Autonomous coding agents NOT used
+I want to review every change (limits + risk of silent edits). Using chat assistant with complete files; I paste and run.
+Status: LOCKED
+
+## D-012 How we stand out (strategy)
+1. Invariants enforced by DB CHECK constraints, not only by code.
+2. "Break on purpose" tests: harness proves it catches oversell when the safe update is removed.
+3. Append-only `stock_movements` ledger: every stock change is auditable; checker can reconcile it.
+4. Exact allocator with stated bound + printed comparison report vs greedy.
+5. Crash-recovery proven with a real kill -9 script, not just reasoning.
+6. Payment-unknown reconciler with a defined fallback.
+7. Honest README: known limits and next steps.
+Status: LOCKED
