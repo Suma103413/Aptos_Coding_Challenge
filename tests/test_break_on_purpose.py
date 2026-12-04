@@ -31,7 +31,8 @@ UNGUARDED_SQL = (
 
 
 @pytest.fixture
-async def scratch():
+def scratch():
+    """Create a scratch schema (sync). Yields the schema name; the async pool is opened inside each test's loop."""
     schema = "scratch_" + uuid.uuid4().hex[:8]
     admin = psycopg.connect(DB_URL, autocommit=True)
     admin.execute(f"CREATE SCHEMA {schema}")
@@ -41,13 +42,25 @@ async def scratch():
     admin.execute(
         f"INSERT INTO {schema}.inventory (sku_id,node_id,initial,available,safety_stock) VALUES ('S','N1',{STOCK},{STOCK},0)"
     )
-    pool = AsyncConnectionPool(DB_URL, kwargs={"options": f"-c search_path={schema},public"},
-                               min_size=2, max_size=25, open=False)
-    await pool.open(wait=True, timeout=15)
-    yield schema, pool
-    await pool.close()
+    yield schema
     admin.execute(f"DROP SCHEMA {schema} CASCADE")
     admin.close()
+
+
+def run_with_pool(schema, body):
+    """Run `await body(pool)` on a SELECTOR event loop. psycopg's async mode cannot run on Windows' default
+    Proactor loop, so we do not use pytest-asyncio's loop for these tests."""
+    async def main():
+        pool = AsyncConnectionPool(DB_URL, kwargs={"options": f"-c search_path={schema},public"},
+                                   min_size=2, max_size=25, open=False)
+        await pool.open(wait=True, timeout=15)
+        try:
+            return await body(pool)
+        finally:
+            await pool.close()
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        return runner.run(main())
 
 
 def force_same_stale_snapshot(monkeypatch):
@@ -78,35 +91,40 @@ async def stampede(pool):
     return await asyncio.gather(*[one(i) for i in range(STAMPEDE)])
 
 
-async def test_guard_present_survives_stampede_and_checker_passes(scratch, monkeypatch):
-    schema, pool = scratch
-    force_same_stale_snapshot(monkeypatch)
-    results = await stampede(pool)
+def test_guard_present_survives_stampede_and_checker_passes(scratch, monkeypatch):
+    async def body(pool):
+        force_same_stale_snapshot(monkeypatch)
+        return await stampede(pool)
+
+    results = run_with_pool(scratch, body)
     assert sum(results) == STOCK  # exactly the stock, no more
-    assert invariants.check(DB_URL, schema=schema) == []
+    assert invariants.check(DB_URL, schema=scratch) == []
 
 
-async def test_guard_removed_oversells_and_checker_detects_it(scratch, monkeypatch):
-    schema, pool = scratch
-    force_same_stale_snapshot(monkeypatch)
-    monkeypatch.setattr(inventory, "HOLD_SQL", UNGUARDED_SQL)  # the deliberate bug
-    results = await stampede(pool)
+def test_guard_removed_oversells_and_checker_detects_it(scratch, monkeypatch):
+    async def body(pool):
+        force_same_stale_snapshot(monkeypatch)
+        monkeypatch.setattr(inventory, "HOLD_SQL", UNGUARDED_SQL)  # the deliberate bug
+        return await stampede(pool)
+
+    results = run_with_pool(scratch, body)
     assert sum(results) == STAMPEDE  # every cart "succeeded": 25 units oversold
-    kinds = {v.kind for v in invariants.check(DB_URL, schema=schema)}
+    kinds = {v.kind for v in invariants.check(DB_URL, schema=scratch)}
     assert "OVERSELL" in kinds and "NEGATIVE_BUCKET" in kinds and "BELOW_SAFETY_STOCK" in kinds
 
 
-async def test_checker_detects_stock_that_silently_disappears(scratch):
-    schema, _ = scratch
+def test_checker_detects_stock_that_silently_disappears(scratch):
     with psycopg.connect(DB_URL, autocommit=True) as c:  # a bug that moves stock to 'reserved' with no record
-        c.execute(f"UPDATE {schema}.inventory SET available = available - 2, reserved = reserved + 2")
-    kinds = {v.kind for v in invariants.check(DB_URL, schema=schema)}
+        c.execute(f"UPDATE {scratch}.inventory SET available = available - 2, reserved = reserved + 2")
+    kinds = {v.kind for v in invariants.check(DB_URL, schema=scratch)}
     assert {"LEDGER_MISMATCH", "RESERVED_NOT_EXPLAINED"} <= kinds
 
 
-async def test_checker_flags_leaked_reservations_when_none_expected(scratch):
-    schema, pool = scratch
-    await reservations.create_reservation(pool, "leaky", {"S": 2}, None, None, 300)
-    assert invariants.check(DB_URL, schema=schema) == []                       # consistent while held
-    kinds = {v.kind for v in invariants.check(DB_URL, schema=schema, expect_no_reserved=True)}
+def test_checker_flags_leaked_reservations_when_none_expected(scratch):
+    async def body(pool):
+        await reservations.create_reservation(pool, "leaky", {"S": 2}, None, None, 300)
+
+    run_with_pool(scratch, body)
+    assert invariants.check(DB_URL, schema=scratch) == []                       # consistent while held
+    kinds = {v.kind for v in invariants.check(DB_URL, schema=scratch, expect_no_reserved=True)}
     assert kinds == {"LEAKED_RESERVATION"}
