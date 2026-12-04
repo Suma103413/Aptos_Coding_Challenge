@@ -96,3 +96,12 @@ Status: LOCKED
 6. Payment-unknown reconciler with a defined fallback.
 7. Honest README: known limits and next steps.
 Status: LOCKED
+
+## D-013 Schema enforces the invariants itself (Step 2)
+CHECKs on inventory: conservation (available+reserved+sold=initial), reserved>=0, sold>=0, and safety floor
+`available >= LEAST(safety_stock, initial)`. LEAST() lets a node that starts below its safety level exist
+(nothing sellable online there) instead of failing at insert. stock_movements has `movement_conserves`
+(deltas sum to 0). Migrations run at startup under a transaction-level advisory lock, so two replicas booting
+together apply each migration exactly once (tested).
+Rejected: relying on app code alone for invariants (a single bug = oversell = automatic fail).
+Status: LOCKED

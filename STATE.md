@@ -1,7 +1,7 @@
 # STATE.md: Project memory and handoff (READ THIS FIRST)
 
 > Any AI assistant (new account, new tool) must read STATE.md, DECISIONS.md and DESIGN.md before doing anything.
-> Last updated: Dec 4 2026 | Current step: STEP 1 (skeleton + docker compose) in progress
+> Last updated: Dec 4 2026 | Current step: STEP 2 (DB schema) in progress
 
 ## 0. HANDOFF PROMPT (paste this when starting in a new account)
 
@@ -71,8 +71,8 @@ Target total: ~15h. Commit at end of every step (and at least every 2h).
 | Step | What | Done when | ~Time | Status |
 |---|---|---|---|---|
 | 0 | Create GitHub repo + local folder + commit these 3 files | pushed, first commit visible | 0.5h | DONE |
-| 1 | Project skeleton: folders, requirements, Dockerfile, docker-compose (postgres + api1 + api2), `/health` | `docker compose up` shows both replicas healthy | 1h | IN PROGRESS |
-| 2 | DB schema (migrations) with CHECK constraints enforcing the invariants | tables created on boot; constraints reject bad rows | 1h | |
+| 1 | Project skeleton: folders, requirements, Dockerfile, docker-compose (postgres + api1 + api2), `/health` | `docker compose up` shows both replicas healthy | 1h | DONE |
+| 2 | DB schema (migrations) with CHECK constraints enforcing the invariants | tables created on boot; constraints reject bad rows | 1h | IN PROGRESS |
 | 3 | Reservations: atomic conditional UPDATE, sorted lock order, expiry sweeper; allocator v1 (greedy) as stub | reserve + expiry work; last-unit race test passes on 2 replicas | 2h | |
 | 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | |
 | 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | |
@@ -94,8 +94,9 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 
 ## 4. Progress log (newest at bottom; append, never delete)
 - [Dec 4] Read both PDFs. Chose P1. Deadline confirmed with HR = Dec 5. Chose Python + FastAPI + Postgres, VS Code, no autonomous coding agents (I review all code). Created the 3 memory files. NEXT: Step 0.
-- [Dec 4] Step 0 DONE (repo on GitHub, first commit pushed). D-004 CONFIRMED and locked. Step 1 files generated (Dockerfile, compose with postgres+api1+api2, /health, /ready); waiting for me to run and confirm.
+- [Dec 4] Step 0 DONE (repo on GitHub, first commit pushed). D-004 CONFIRMED and locked. Step 1 files generated (Dockerfile, compose with postgres+api1+api2, /health, /ready); 
 
 ## 5. Known bugs / open questions
 - OQ-1: RESOLVED. D-004 confirmed.
 - OQ-2: Distance source for allocator: assumed request carries customer lat/lng (see D-008).
+- [Dec 4] Step 1 DONE (both replicas healthy, stopping api1 leaves api2 serving, committed + pushed). Step 2 files generated: migrations/001_init.sql (all tables + CHECK constraints), app/migrate.py (advisory-lock migration runner, wired into startup), tests/test_schema.py (8 tests, passed against Postgres 16 in sandbox). Waiting for me to run on my machine.

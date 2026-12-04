@@ -4,11 +4,13 @@ from fastapi import FastAPI, HTTPException
 
 from app.config import settings
 from app.db import pool
+from app.migrate import run_migrations
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await pool.open(wait=True, timeout=30)
+    await run_migrations(pool)
     yield
     await pool.close()
 

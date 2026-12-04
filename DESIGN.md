@@ -47,7 +47,7 @@ Replicas are stateless; any replica can resume any saga. Delivery semantics: at-
 ```
 nodes(node_id PK, type warehouse|store, lat, lng)
 inventory(sku_id, node_id, initial, available, reserved, sold, safety_stock,   PK(sku_id,node_id)
-  CHECK available >= safety_stock AND reserved >= 0 AND sold >= 0
+  CHECK available >= LEAST(safety_stock, initial) AND reserved >= 0 AND sold >= 0
   CHECK available + reserved + sold = initial)
 reservations(id, cart_id, status ACTIVE|CONFIRMED|CONSUMED|RELEASED|EXPIRED, expires_at, customer_lat, customer_lng, created_at)
 reservation_lines(reservation_id, sku_id, node_id, qty)
