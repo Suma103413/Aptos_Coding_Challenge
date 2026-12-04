@@ -15,9 +15,9 @@ import uuid
 
 import psycopg
 import pytest
-from psycopg_pool import AsyncConnectionPool
 
 from harness import invariants
+from tests.helpers import run_with_pool
 from app.domain import inventory, reservations
 
 DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
@@ -45,22 +45,6 @@ def scratch():
     yield schema
     admin.execute(f"DROP SCHEMA {schema} CASCADE")
     admin.close()
-
-
-def run_with_pool(schema, body):
-    """Run `await body(pool)` on a SELECTOR event loop. psycopg's async mode cannot run on Windows' default
-    Proactor loop, so we do not use pytest-asyncio's loop for these tests."""
-    async def main():
-        pool = AsyncConnectionPool(DB_URL, kwargs={"options": f"-c search_path={schema},public"},
-                                   min_size=2, max_size=25, open=False)
-        await pool.open(wait=True, timeout=15)
-        try:
-            return await body(pool)
-        finally:
-            await pool.close()
-
-    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-        return runner.run(main())
 
 
 def force_same_stale_snapshot(monkeypatch):

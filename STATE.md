@@ -1,7 +1,7 @@
 # STATE.md: Project memory and handoff (READ THIS FIRST)
 
 > Any AI assistant (new account, new tool) must read STATE.md, DECISIONS.md and DESIGN.md before doing anything.
-> Last updated: Dec 4 2026 | Current step: STEP 4 (harness v1 + break-on-purpose) in progress
+> Last updated: Dec 4 2026 | Current step: STEP 5 (idempotency) in progress
 
 ## 0. HANDOFF PROMPT (paste this when starting in a new account)
 
@@ -74,8 +74,8 @@ Target total: ~15h. Commit at end of every step (and at least every 2h).
 | 1 | Project skeleton: folders, requirements, Dockerfile, docker-compose (postgres + api1 + api2), `/health` | `docker compose up` shows both replicas healthy | 1h | DONE |
 | 2 | DB schema (migrations) with CHECK constraints enforcing the invariants | tables created on boot; constraints reject bad rows | 1h | DONE |
 | 3 | Reservations: atomic conditional UPDATE, sorted lock order, expiry sweeper; allocator v1 (greedy) as stub | reserve + expiry work; last-unit race test passes on 2 replicas | 2h | DONE |
-| 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | IN PROGRESS |
-| 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | |
+| 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | DONE |
+| 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | IN PROGRESS |
 | 6 | Mock payment service (harness/) + checkout saga persisted as state machine; decline = undo | decline/success paths pass | 2h | |
 | 7 | PAYMENT_UNKNOWN: hold, reconcile via provider query using same payment key, deadline + fallback | unknown scenarios pass | 1h | |
 | 8 | Saga recovery worker (lease + SKIP LOCKED); kill -9 test script | kill replica mid-run, 6 min later reserved = 0, invariant ok | 1.5h | |
@@ -97,6 +97,10 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 - [Dec 4] Step 0 DONE (repo on GitHub, first commit pushed). D-004 CONFIRMED and locked. Step 1 files generated (Dockerfile, compose with postgres+api1+api2, /health, /ready); 
 
 ## 5. Known bugs / open questions
+- PERF PLAN (Step 11, only after Steps 6-9 work): (1) each hold runs ~15 DB round trips INSIDE one transaction while holding row locks: cut them (batch the per-row UPDATEs + ledger rows into one statement, or use psycopg pipeline mode) because lock-hold time is what limits hot-SKU throughput; (2) if using `uvicorn --workers N`, pool max_size x workers x replicas must stay under Postgres max_connections (100 default); (3) checker interval/cost during load; (4) report numbers honestly in README, with the machine they were measured on.
+- Step 6 MUST handle checkout idempotency differently: a takeover must NOT re-run the saga from scratch. Use orders.reservation_id UNIQUE + saga state so a takeover resumes/waits; the saga's terminal step (whoever runs it, incl. recovery worker) calls idempotency.complete for the checkout key.
+- idempotency_keys rows are never deleted (no TTL cleanup). Acceptable for the assignment; list in README limits.
+- Waiting for an in-progress key uses 50 ms polling (simple, bounded 30 s). LISTEN/NOTIFY would be lower latency; deliberate cut.
 - PERF (sandbox, 1 worker per replica, live checker on): ~120-150 req/s, p50 0.9-2.3 s at 200-400 concurrency for POST /reservations. Not a correctness issue but note for Step 11: consider uvicorn --workers, fewer round trips per hold (batch the per-row UPDATE+ledger), and checker interval. Do NOT optimise before Steps 5-9 are done.
 - Idempotency-Key header is accepted but NOT enforced on POST /reservations yet (Step 5).
 - Under extreme contention a request can get a false 409 after 8 re-plan attempts (stock exists but keeps being taken); this is a lost sale, never an oversell. Revisit at Step 11 load run.
@@ -106,3 +110,5 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 - [Dec 4] Step 2 DONE (8 schema tests pass on my machine, committed). Step 3 files generated: app/domain/{allocator,inventory,reservations}.py, app/workers/sweeper.py, app/api/reservations.py, harness/seed_examples.py, tests/test_reservations.py + test_allocator_greedy.py. In sandbox: 20 tests pass with two real uvicorn replicas on one Postgres; race tests re-run 5x with no flake. Waiting for me to run on my machine.
 - [Dec 4] Step 3 DONE and pushed (note: Step 3 test total was 20, not 28). Accidentally committed __pycache__ .pyc files because .gitignore was malformed (PowerShell printf); fixed .gitignore in Step 4 + `git rm -r --cached .` then re-add. Step 4 files generated: harness/{__init__,generate_data,invariants,load_reserve}.py, tests/test_harness_generator.py, tests/test_break_on_purpose.py. Sandbox: 27 tests pass; 5000-request load x2 against 2 replicas, invariants held live (29-32 live checks) and at the end, only 201/409 responses, 0 server errors. Run harness from repo root with `python -m harness.<name>`.
 - [Dec 4] Step 4 on my Windows machine: 23 passed, 4 errors in test_break_on_purpose (psycopg async cannot use Windows ProactorEventLoop). Fix: those tests now run their async body via asyncio.Runner(loop_factory=asyncio.SelectorEventLoop). App itself unaffected (runs on Linux in Docker). If any NEW test opens an async psycopg pool inside pytest, use run_with_pool() from test_break_on_purpose.py.
+- [Dec 4] Step 4 DONE on my machine (27 tests, load PASS). Step 5 files generated: migrations/002_idempotency_owner.sql, app/domain/idempotency.py, in-txn hook in domain/reservations.py, api/reservations.py (Idempotency-Key now REQUIRED: 400 if missing), tests/{helpers,conftest,test_idempotency}.py, harness/replay_idempotency.py; load_reserve now records responses. Sandbox: 36 tests pass; load 5000 PASS; replay of 500 AND 2000 random keys: 0 mismatches, db unchanged (reservations, ledger rows, stock totals). Throughput dropped ~146 -> ~99 req/s (extra round trips); revisit in Step 11.
+- [Dec 4] My Windows run of Step 5: 36 tests ok; load 5000 @200 conc: invariants held live (132 checks, 0 violations) but 5 'ReadError' (dropped connections) and only 19 req/s, p50 8s. Diagnosis: ReadError = outcome unknown; a real client retries with the SAME Idempotency-Key. Fix: harness/client.py post_with_retry (used by load + replay), tests/test_client_retry.py (transport that loses the response AFTER the server committed: 10 holds, not 20), Dockerfile `--timeout-keep-alive 75`. 37 tests pass in sandbox. Slow throughput on my laptop (Docker Desktop + 2 API + Postgres + client + live checker on few cores) is a PERF item for Step 11, not a correctness bug.

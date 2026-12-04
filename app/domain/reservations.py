@@ -42,7 +42,7 @@ async def _load_candidates(pool, skus, lat, lng):
     return out
 
 
-async def _try_hold(pool, cart_id, plan, lat, lng, ttl_seconds):
+async def _try_hold(pool, cart_id, plan, lat, lng, ttl_seconds, in_txn=None):
     async with pool.connection() as conn:
         async with conn.transaction():
             # Expiry uses the DATABASE clock (now()), so replicas with skewed clocks agree.
@@ -61,15 +61,20 @@ async def _try_hold(pool, cart_id, plan, lat, lng, ttl_seconds):
                     "INSERT INTO reservation_lines (reservation_id, sku_id, node_id, qty) VALUES (%s,%s,%s,%s)",
                     (rid, line.sku_id, line.node_id, line.qty),
                 )
-    return {
-        "reservation_id": str(rid),
-        "status": "ACTIVE",
-        "expires_at": expires_at.isoformat(),
-        "lines": [{"sku_id": l.sku_id, "node_id": l.node_id, "qty": l.qty} for l in plan],
-    }
+            result = {
+                "reservation_id": str(rid),
+                "status": "ACTIVE",
+                "expires_at": expires_at.isoformat(),
+                "lines": [{"sku_id": l.sku_id, "node_id": l.node_id, "qty": l.qty} for l in plan],
+            }
+            if in_txn is not None:
+                # Runs INSIDE this transaction: used to store the idempotent response atomically with the
+                # stock hold. If it raises, the hold rolls back too.
+                await in_txn(conn, result)
+    return result
 
 
-async def create_reservation(pool, cart_id, demand, lat, lng, ttl_seconds):
+async def create_reservation(pool, cart_id, demand, lat, lng, ttl_seconds, in_txn=None):
     for _ in range(MAX_PLAN_ATTEMPTS):
         candidates = await _load_candidates(pool, demand.keys(), lat, lng)
         plan = allocator.plan_greedy(demand, candidates)
@@ -77,7 +82,7 @@ async def create_reservation(pool, cart_id, demand, lat, lng, ttl_seconds):
             raise OutOfStock(allocator.shortfall(demand, candidates))
         try:
             return await retry_on_deadlock(
-                lambda: _try_hold(pool, cart_id, plan, lat, lng, ttl_seconds)
+                lambda: _try_hold(pool, cart_id, plan, lat, lng, ttl_seconds, in_txn)
             )
         except _StalePlan:
             await asyncio.sleep(random.uniform(0, 0.01))  # de-synchronise racing replicas, then re-plan

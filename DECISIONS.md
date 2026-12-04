@@ -139,3 +139,25 @@ Status: LOCKED
   Guard removed (HOLD_SQL monkeypatched) -> 30 of 30 "win", checker reports OVERSELL. Proves the checker can see
   an oversell and that the WHERE guard (not luck, not the CHECKs) is what stops it.
 Status: LOCKED
+
+## D-017 Idempotency: claim, lease, atomic completion, fencing (Step 5)
+Table idempotency_keys(key PK, endpoint, request_hash, status IN_PROGRESS|DONE, response_code, response_body,
+lease_until, owner). Flow in app/domain/idempotency.py:
+- claim: INSERT ... ON CONFLICT DO NOTHING (exactly one winner), commits at once so others can see it.
+- replay: DONE + same request fingerprint -> stored status code and body, header Idempotent-Replayed: true.
+- wait: IN_PROGRESS with valid lease -> poll every 50 ms, up to 30 s, then 409 REQUEST_IN_PROGRESS + Retry-After.
+- takeover: IN_PROGRESS with expired lease (15 s) -> atomic UPDATE changes `owner`; only one caller can win.
+- reuse: same key, different endpoint/body (sha256 of canonical JSON) -> 422 IDEMPOTENCY_KEY_REUSED.
+- ATOMIC COMPLETION: the response is stored by an in-transaction hook in the SAME transaction that holds stock.
+  Crash before commit = nothing exists, takeover redoes it once. Crash after commit = DONE stored, replay answers.
+  This removes the "held stock but never recorded the answer" gap that would cause a double hold.
+- FENCING: complete() is `WHERE owner = me AND status='IN_PROGRESS'`. If a slow ("zombie") owner lost its lease, it
+  matches 0 rows, raises LostOwnership, and its whole transaction (incl. stock hold) rolls back. Then it loops and
+  replays the new owner's result.
+- Any outcome is replayable, including 409 OUT_OF_STOCK ("returns the original result"); a NEW key is a new request.
+- Unexpected exception before commit -> claim is deleted so a client retry can run.
+Rejected: Redis SETNX locks (cannot be atomic with the DB write), storing the response in a separate transaction
+(crash window = double hold), no fencing (zombie could double-hold).
+Risks: no TTL cleanup of old keys; polling instead of LISTEN/NOTIFY; lease must exceed worst-case handler time
+(reservation handler is milliseconds; checkout will use saga state instead, see Step 6 note in STATE.md).
+Status: LOCKED
