@@ -105,3 +105,24 @@ CHECKs on inventory: conservation (available+reserved+sold=initial), reserved>=0
 together apply each migration exactly once (tested).
 Rejected: relying on app code alone for invariants (a single bug = oversell = automatic fail).
 Status: LOCKED
+
+## D-014 Reservation = snapshot, plan, conditional UPDATE, retry (Step 3)
+1. Read a lock-free snapshot of sellable stock (available - safety_stock > 0).
+2. Plan with the allocator (pure function; greedy for now, exact in Step 9).
+3. One transaction: INSERT reservation, then conditional UPDATE per row in sorted (sku,node) order.
+   Any row matching 0 rows => stale snapshot => rollback and re-plan (max 8 attempts, small random jitter).
+Correctness never depends on the snapshot: only the atomic UPDATE decides. READ COMMITTED is enough because
+Postgres re-checks the WHERE clause against the newest row version after waiting for a row lock.
+Deadlock: sorted order + retry_on_deadlock safety net. Expiry timestamps use the DB clock (now()), not replica clocks.
+Rejected: SERIALIZABLE (retries everywhere, hurts throughput), SELECT ... FOR UPDATE then UPDATE (holds locks
+longer, no benefit), planning inside the lock (would serialise all carts).
+Status: LOCKED
+
+## D-015 Expiry sweeper: one reservation per transaction, SKIP LOCKED, runs on every replica
+Overdue ACTIVE holds are released one per transaction (`FOR UPDATE SKIP LOCKED LIMIT 1`). Keeps each transaction's
+row set small and sorted so two sweepers cannot deadlock; SKIP LOCKED means replicas never wait on each other.
+Sweep interval 1s (env SWEEP_INTERVAL_SECONDS). Unswept-but-expired holds are only a delay in returning stock;
+checkout (Step 6) re-validates expires_at atomically, so correctness doesn't depend on sweeper speed.
+Tests simulate "5 minutes later" by moving expires_at into the past; the full real-time 6-minute wait is in the
+Step 8/11 kill test.
+Status: LOCKED

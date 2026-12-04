@@ -7,6 +7,7 @@ x-api: &api
   environment: &api-env
     DATABASE_URL: postgresql://app:app@postgres:5432/inventory
     RESERVATION_TTL_SECONDS: "300"
+    SWEEP_INTERVAL_SECONDS: "1"
 
 services:
   postgres:
