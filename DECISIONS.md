@@ -33,7 +33,7 @@ Rejected: pooled hold per SKU then pick nodes after payment (breaks per-node inv
 there might be no good node combination left, forcing refund).
 Risk: optimal plan can go stale if other carts take stock between reserve and checkout; mitigated because
 the hold itself already took the stock.
-Status: PROPOSED
+Status: LOCKED (confirmed by me, Dec 4)
 
 ## D-005 Expiry without API calls
 Background sweeper loop in each replica: `SELECT ... WHERE status='ACTIVE' AND expires_at < now() FOR UPDATE SKIP LOCKED`,

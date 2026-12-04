@@ -1,0 +1,45 @@
+# Two identical, stateless API replicas share one Postgres (the only coordination point).
+x-api: &api
+  build: .
+  depends_on:
+    postgres:
+      condition: service_healthy
+  environment: &api-env
+    DATABASE_URL: postgresql://app:app@postgres:5432/inventory
+    RESERVATION_TTL_SECONDS: "300"
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: inventory
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d inventory"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  api1:
+    <<: *api
+    environment:
+      <<: *api-env
+      REPLICA_ID: api1
+    ports:
+      - "8001:8000"
+
+  api2:
+    <<: *api
+    environment:
+      <<: *api-env
+      REPLICA_ID: api2
+    ports:
+      - "8002:8000"
+
+volumes:
+  pgdata:
