@@ -126,3 +126,16 @@ checkout (Step 6) re-validates expires_at atomically, so correctness doesn't dep
 Tests simulate "5 minutes later" by moving expires_at into the past; the full real-time 6-minute wait is in the
 Step 8/11 kill test.
 Status: LOCKED
+
+## D-016 Harness design: independent oracle, snapshot checker, mutation test (Step 4)
+- Generator is seeded and deterministic (same seed = same scenario/carts), so any failure is reproducible.
+  It saves scenario.json; the checker compares the DB to that file, so it does not trust the DB's own `initial`.
+- Checker runs ALL checks in one REPEATABLE READ snapshot, so it is safe to run live during load.
+  Checks: negative buckets, conservation, OVERSELL (reserved+sold > initial), safety floor, ledger audit
+  (bucket == initial + sum of movements), reserved explained by live reservation lines, sold explained by
+  CONSUMED lines, scenario match, optional "no reserved left" (for the kill -9 test).
+- Break-on-purpose = MUTATION TEST of the real code: scratch schema with no CHECK constraints, 30 carts forced to
+  plan from the same stale snapshot (asyncio.Barrier). Guard present -> exactly 5 of 30 win, checker green.
+  Guard removed (HOLD_SQL monkeypatched) -> 30 of 30 "win", checker reports OVERSELL. Proves the checker can see
+  an oversell and that the WHERE guard (not luck, not the CHECKs) is what stops it.
+Status: LOCKED

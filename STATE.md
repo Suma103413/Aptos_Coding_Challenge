@@ -1,7 +1,7 @@
 # STATE.md: Project memory and handoff (READ THIS FIRST)
 
 > Any AI assistant (new account, new tool) must read STATE.md, DECISIONS.md and DESIGN.md before doing anything.
-> Last updated: Dec 4 2026 | Current step: STEP 3 (reservations + expiry) in progress
+> Last updated: Dec 4 2026 | Current step: STEP 4 (harness v1 + break-on-purpose) in progress
 
 ## 0. HANDOFF PROMPT (paste this when starting in a new account)
 
@@ -73,8 +73,8 @@ Target total: ~15h. Commit at end of every step (and at least every 2h).
 | 0 | Create GitHub repo + local folder + commit these 3 files | pushed, first commit visible | 0.5h | DONE |
 | 1 | Project skeleton: folders, requirements, Dockerfile, docker-compose (postgres + api1 + api2), `/health` | `docker compose up` shows both replicas healthy | 1h | DONE |
 | 2 | DB schema (migrations) with CHECK constraints enforcing the invariants | tables created on boot; constraints reject bad rows | 1h | DONE |
-| 3 | Reservations: atomic conditional UPDATE, sorted lock order, expiry sweeper; allocator v1 (greedy) as stub | reserve + expiry work; last-unit race test passes on 2 replicas | 2h | IN PROGRESS |
-| 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | |
+| 3 | Reservations: atomic conditional UPDATE, sorted lock order, expiry sweeper; allocator v1 (greedy) as stub | reserve + expiry work; last-unit race test passes on 2 replicas | 2h | DONE |
+| 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | IN PROGRESS |
 | 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | |
 | 6 | Mock payment service (harness/) + checkout saga persisted as state machine; decline = undo | decline/success paths pass | 2h | |
 | 7 | PAYMENT_UNKNOWN: hold, reconcile via provider query using same payment key, deadline + fallback | unknown scenarios pass | 1h | |
@@ -97,9 +97,11 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 - [Dec 4] Step 0 DONE (repo on GitHub, first commit pushed). D-004 CONFIRMED and locked. Step 1 files generated (Dockerfile, compose with postgres+api1+api2, /health, /ready); 
 
 ## 5. Known bugs / open questions
+- PERF (sandbox, 1 worker per replica, live checker on): ~120-150 req/s, p50 0.9-2.3 s at 200-400 concurrency for POST /reservations. Not a correctness issue but note for Step 11: consider uvicorn --workers, fewer round trips per hold (batch the per-row UPDATE+ledger), and checker interval. Do NOT optimise before Steps 5-9 are done.
 - Idempotency-Key header is accepted but NOT enforced on POST /reservations yet (Step 5).
 - Under extreme contention a request can get a false 409 after 8 re-plan attempts (stock exists but keeps being taken); this is a lost sale, never an oversell. Revisit at Step 11 load run.
 - OQ-1: RESOLVED. D-004 confirmed.
 - OQ-2: Distance source for allocator: assumed request carries customer lat/lng (see D-008).
 - [Dec 4] Step 1 DONE (both replicas healthy, stopping api1 leaves api2 serving, committed + pushed). Step 2 files generated: migrations/001_init.sql (all tables + CHECK constraints), app/migrate.py (advisory-lock migration runner, wired into startup), tests/test_schema.py (8 tests, passed against Postgres 16 in sandbox). Waiting for me to run on my machine.
 - [Dec 4] Step 2 DONE (8 schema tests pass on my machine, committed). Step 3 files generated: app/domain/{allocator,inventory,reservations}.py, app/workers/sweeper.py, app/api/reservations.py, harness/seed_examples.py, tests/test_reservations.py + test_allocator_greedy.py. In sandbox: 20 tests pass with two real uvicorn replicas on one Postgres; race tests re-run 5x with no flake. Waiting for me to run on my machine.
+- [Dec 4] Step 3 DONE and pushed (note: Step 3 test total was 20, not 28). Accidentally committed __pycache__ .pyc files because .gitignore was malformed (PowerShell printf); fixed .gitignore in Step 4 + `git rm -r --cached .` then re-add. Step 4 files generated: harness/{__init__,generate_data,invariants,load_reserve}.py, tests/test_harness_generator.py, tests/test_break_on_purpose.py. Sandbox: 27 tests pass; 5000-request load x2 against 2 replicas, invariants held live (29-32 live checks) and at the end, only 201/409 responses, 0 server errors. Run harness from repo root with `python -m harness.<name>`.
