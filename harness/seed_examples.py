@@ -9,7 +9,7 @@ import os
 
 import psycopg
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 NODES = [  # node_id, type, lat, lng
     ("W1", "warehouse", 12.0899, 77.0),   # ~10 km

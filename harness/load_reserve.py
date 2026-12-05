@@ -19,7 +19,7 @@ from harness.generate_data import SCENARIO_PATH, Scenario, make_carts
 
 RESPONSES_PATH = SCENARIO_PATH.parent / "responses.json"
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 
 def pct(sorted_vals, p):

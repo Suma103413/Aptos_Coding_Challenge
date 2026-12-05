@@ -20,7 +20,7 @@ from harness import invariants
 from tests.helpers import run_with_pool
 from app.domain import inventory, reservations
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 STAMPEDE = 30
 STOCK = 5
 TABLES = ("nodes", "inventory", "reservations", "reservation_lines", "stock_movements",

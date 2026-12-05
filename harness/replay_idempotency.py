@@ -18,11 +18,11 @@ import httpx
 import psycopg
 
 from harness import invariants
-from harness.client import post_with_retry
+from harness.client import post_with_failover
 from harness.generate_data import SCENARIO_PATH, Scenario
 from harness.load_reserve import RESPONSES_PATH
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 
 def db_fingerprint():
@@ -46,7 +46,7 @@ async def run(args) -> int:
         async def one(i, rec):
             nonlocal not_flagged
             async with sem:
-                r, _, _ = await post_with_retry(client, f"{urls[i % len(urls)]}{rec.get('path', '/reservations')}", rec["request"], rec["key"])
+                r, _, _ = await post_with_failover(client, urls, rec.get("path", "/reservations"), rec["request"], rec["key"], first=i)
             if r is None:
                 mismatches.append((rec["key"], rec["code"], "no response"))
                 return

@@ -23,7 +23,7 @@ class Settings:
 def load_settings() -> Settings:
     return Settings(
         database_url=os.environ.get(
-            "DATABASE_URL", "postgresql://app:app@localhost:5432/inventory"
+            "DATABASE_URL", "postgresql://app:app@localhost:55432/inventory"
         ),
         replica_id=os.environ.get("REPLICA_ID", "local"),
         reservation_ttl_seconds=int(os.environ.get("RESERVATION_TTL_SECONDS", "300")),

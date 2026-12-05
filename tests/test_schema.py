@@ -1,6 +1,6 @@
 """Step 2 tests: prove the DATABASE itself rejects states that would mean oversell or leaked stock.
 
-Needs the stack running (docker compose up) so Postgres is on localhost:5432 and migrated.
+Needs the stack running (docker compose up) so Postgres is on localhost:55432 and migrated.
 Every test runs inside a transaction that is rolled back, so it leaves no data behind.
 """
 import os
@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from psycopg import errors
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 
 @pytest.fixture

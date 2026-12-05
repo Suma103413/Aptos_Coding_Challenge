@@ -14,7 +14,7 @@ from pathlib import Path
 
 import psycopg
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 SCENARIO_PATH = Path(__file__).parent / "out" / "scenario.json"
 LAT, LNG = (12.8, 13.2), (77.4, 77.8)  # a city-sized box
 

@@ -193,3 +193,13 @@ Status: LOCKED
 Idempotent per payment_key, void tombstones late charges, timeouts hide the truth (settles after N s), outcomes scriptable via /admin
 for deterministic tests. Default seeded rates 15% decline, 5% timeout (50/50 charged).
 Status: LOCKED
+
+## D-021 How crash-recovery is PROVED (Step 8)
+Not by reasoning alone: harness/load_checkout.py runs 5000-style checkout load with 10% abandoned carts and sends SIGKILL to a
+replica mid-run (`docker compose kill -s SIGKILL api1`). Client behaviour is realistic: on a connection error it retries on the
+other replica with the SAME Idempotency-Key. Pass criteria: no 5xx/unanswered request, invariants hold in live samples every
+second and at the end, every saga settles (resumed by the surviving replica's recovery worker), reserved stock returns to 0
+(killed checkouts by recovery, abandoned holds by the 5-min expiry sweeper), money matches orders.
+Timeline of a kill: lease (saga 15 s, idempotency 15 s) expires -> surviving replica takes over the idempotency key / recovery worker
+claims the saga -> resumes from persisted state. Worst-case delay before a killed checkout resumes = lease length.
+Status: LOCKED

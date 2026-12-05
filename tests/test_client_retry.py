@@ -45,3 +45,17 @@ async def test_lost_responses_are_recovered_by_idempotent_retry_without_double_h
     assert all(r.headers.get("idempotent-replayed") == "true" for r, _, _ in results)  # served from the stored answer
     assert w.row(sku, n) == (0, 10, 0)                               # 10 holds, NOT 20
     assert w.conn.execute("SELECT count(*) FROM reservations WHERE cart_id LIKE %s", (w.prefix + "%",)).fetchone()[0] == 10
+
+
+async def test_failover_client_moves_to_the_other_replica_when_one_is_dead(w):
+    """A dead replica (nothing listening) must not lose the request: the SAME key is retried on the next replica."""
+    from harness.client import post_with_failover
+
+    n = w.node("n")
+    sku = w.stock("A", n, 5)
+    dead, alive = "http://127.0.0.1:1", BASE
+    body = {"cart_id": w.cart(), "lines": [{"sku_id": sku, "qty": 1}]}
+    async with httpx.AsyncClient(timeout=10) as client:
+        r, attempts, err = await post_with_failover(client, [dead, alive], "/reservations", body, uuid.uuid4().hex, first=0)
+    assert r is not None and r.status_code == 201 and attempts == 2 and err is not None
+    assert w.row(sku, n) == (4, 1, 0)

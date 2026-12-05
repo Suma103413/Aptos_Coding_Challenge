@@ -4,7 +4,7 @@ import uuid
 import psycopg
 import pytest
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 
 class World:

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import psycopg
 
-DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
+DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:55432/inventory")
 
 
 @dataclass(frozen=True)
