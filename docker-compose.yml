@@ -4,8 +4,11 @@ x-api: &api
   depends_on:
     postgres:
       condition: service_healthy
+    payment:
+      condition: service_started
   environment: &api-env
     DATABASE_URL: postgresql://app:app@postgres:5432/inventory
+    PAYMENT_URL: http://payment:9000
     RESERVATION_TTL_SECONDS: "300"
     SWEEP_INTERVAL_SECONDS: "1"
 
@@ -17,7 +20,8 @@ services:
       POSTGRES_PASSWORD: app
       POSTGRES_DB: inventory
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U app -d inventory"]
       interval: 2s
@@ -25,6 +29,13 @@ services:
       retries: 20
     volumes:
       - pgdata:/var/lib/postgresql/data
+
+  payment:
+    build:
+      context: .
+      dockerfile: harness/mock_payment/Dockerfile
+    ports:
+      - "9000:9000"
 
   api1:
     <<: *api

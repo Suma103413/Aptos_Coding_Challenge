@@ -42,6 +42,16 @@ class World:
 
     def close(self):
         like = self.prefix + "%"
+        my_orders = ("SELECT o.id FROM orders o JOIN reservations r ON r.id = o.reservation_id "
+                     "WHERE r.cart_id LIKE %s")
+        for sql in (
+            f"DELETE FROM shipment_lines WHERE shipment_id IN (SELECT id FROM shipments WHERE order_id IN ({my_orders}))",
+            f"DELETE FROM shipments WHERE order_id IN ({my_orders})",
+            f"DELETE FROM sagas WHERE order_id IN ({my_orders})",
+            f"DELETE FROM payments WHERE order_id IN ({my_orders})",
+            f"DELETE FROM orders WHERE id IN ({my_orders})",
+        ):
+            self.conn.execute(sql, (like,))
         for sql in (
             "DELETE FROM stock_movements WHERE sku_id LIKE %s",
             "DELETE FROM reservation_lines WHERE sku_id LIKE %s",

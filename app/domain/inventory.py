@@ -49,3 +49,23 @@ async def release_rows(conn, reservation_id, lines, reason: str) -> None:
     for sku, node, qty in sorted(lines):
         await conn.execute(RELEASE_SQL, {"q": qty, "sku": sku, "node": node})
         await conn.execute(LEDGER_SQL, (sku, node, qty, -qty, reason, str(reservation_id)))
+
+
+SELL_SQL = """
+UPDATE inventory
+   SET reserved = reserved - %(q)s, sold = sold + %(q)s
+ WHERE sku_id = %(sku)s AND node_id = %(node)s
+"""
+
+LEDGER_SELL_SQL = """
+INSERT INTO stock_movements (sku_id, node_id, delta_available, delta_reserved, delta_sold, reason, ref_id)
+VALUES (%s, %s, 0, %s, %s, 'SELL', %s)
+"""
+
+
+async def sell_rows(conn, reservation_id, lines) -> None:
+    """Move stock reserved -> sold (payment succeeded). `lines` = (sku, node, qty). Sorted lock order again.
+    The CHECK constraints guarantee we can never sell more than was reserved."""
+    for sku, node, qty in sorted(lines):
+        await conn.execute(SELL_SQL, {"q": qty, "sku": sku, "node": node})
+        await conn.execute(LEDGER_SELL_SQL, (sku, node, -qty, qty, str(reservation_id)))

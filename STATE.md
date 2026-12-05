@@ -1,7 +1,7 @@
 # STATE.md: Project memory and handoff (READ THIS FIRST)
 
 > Any AI assistant (new account, new tool) must read STATE.md, DECISIONS.md and DESIGN.md before doing anything.
-> Last updated: Dec 4 2026 | Current step: STEP 5 (idempotency) in progress
+> Last updated: Dec 4 2026 | Current step: STEP 8 (kill -9 chaos test) next; Steps 6+7 files generated, waiting for my run
 
 ## 0. HANDOFF PROMPT (paste this when starting in a new account)
 
@@ -75,10 +75,10 @@ Target total: ~15h. Commit at end of every step (and at least every 2h).
 | 2 | DB schema (migrations) with CHECK constraints enforcing the invariants | tables created on boot; constraints reject bad rows | 1h | DONE |
 | 3 | Reservations: atomic conditional UPDATE, sorted lock order, expiry sweeper; allocator v1 (greedy) as stub | reserve + expiry work; last-unit race test passes on 2 replicas | 2h | DONE |
 | 4 | Harness v1: data generator + invariant checker + concurrent reserve load | invariant passes under load. Then "break on purpose" test (remove conditional update, checker must catch oversell) | 1.5h | DONE |
-| 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | IN PROGRESS |
-| 6 | Mock payment service (harness/) + checkout saga persisted as state machine; decline = undo | decline/success paths pass | 2h | |
-| 7 | PAYMENT_UNKNOWN: hold, reconcile via provider query using same payment key, deadline + fallback | unknown scenarios pass | 1h | |
-| 8 | Saga recovery worker (lease + SKIP LOCKED); kill -9 test script | kill replica mid-run, 6 min later reserved = 0, invariant ok | 1.5h | |
+| 5 | Idempotency layer (in-progress waiting, request hash, stale lease takeover) | replay tests pass incl. replay while first call still running | 1.5h | DONE |
+| 6 | Mock payment service (harness/) + checkout saga persisted as state machine; decline = undo | decline/success paths pass | 2h | DONE (generated; verify on my machine) |
+| 7 | PAYMENT_UNKNOWN: hold, reconcile via provider query using same payment key, deadline + fallback | unknown scenarios pass | 1h | DONE (merged into Step 6) |
+| 8 | Saga recovery worker (lease + SKIP LOCKED); kill -9 test script | kill replica mid-run, 6 min later reserved = 0, invariant ok | 1.5h | NEXT (recovery worker already built in Step 6; only chaos script + proof remain) |
 | 9 | Real allocator: exact search (branch-and-bound / subset search) with time bound + greedy fallback; benchmark vs greedy | strictly below greedy split rate on harness set | 1.5h | |
 | 10 | Level 3: "why this node" explain API (cheap); hot-SKU sharded counters ONLY if time remains | explain endpoint works | 0.5-1h | |
 | 11 | Full DoD run (5000 checkouts, 500 replays, kill test) + fix | all 5 DoD items pass | 1h | |
@@ -97,6 +97,10 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 - [Dec 4] Step 0 DONE (repo on GitHub, first commit pushed). D-004 CONFIRMED and locked. Step 1 files generated (Dockerfile, compose with postgres+api1+api2, /health, /ready); 
 
 ## 5. Known bugs / open questions
+- POST /checkout response semantics: 201 CONFIRMED, 402 PAYMENT_DECLINED or FAILED, 202 PAYMENT_UNKNOWN (poll GET /orders/{id}), 409 OUT_OF_STOCK / RESERVATION_NOT_ACTIVE. A replay of a 202 returns 202 (the original result); the live state is in GET /orders/{id}.
+- Order amount = qty x UNIT_PRICE_MINOR (1999): placeholder, there is no price catalog in the assignment. State as an assumption in DESIGN.md.
+- PAYMENT_UNKNOWN deadline default 600 s (env PAYMENT_UNKNOWN_DEADLINE_SECONDS), then void at provider + release + FAILED(deadline_void).
+- ALLOCATING saga state exists in the schema but is unused (PAID -> COMPLETED is one transaction). Either drop it from the CHECK in a later migration or leave and mention in README.
 - PERF PLAN (Step 11, only after Steps 6-9 work): (1) each hold runs ~15 DB round trips INSIDE one transaction while holding row locks: cut them (batch the per-row UPDATEs + ledger rows into one statement, or use psycopg pipeline mode) because lock-hold time is what limits hot-SKU throughput; (2) if using `uvicorn --workers N`, pool max_size x workers x replicas must stay under Postgres max_connections (100 default); (3) checker interval/cost during load; (4) report numbers honestly in README, with the machine they were measured on.
 - Step 6 MUST handle checkout idempotency differently: a takeover must NOT re-run the saga from scratch. Use orders.reservation_id UNIQUE + saga state so a takeover resumes/waits; the saga's terminal step (whoever runs it, incl. recovery worker) calls idempotency.complete for the checkout key.
 - idempotency_keys rows are never deleted (no TTL cleanup). Acceptable for the assignment; list in README limits.
@@ -112,3 +116,4 @@ Cut order if behind: Level 3 first, then hot-SKU, then explain API. NEVER cut: h
 - [Dec 4] Step 4 on my Windows machine: 23 passed, 4 errors in test_break_on_purpose (psycopg async cannot use Windows ProactorEventLoop). Fix: those tests now run their async body via asyncio.Runner(loop_factory=asyncio.SelectorEventLoop). App itself unaffected (runs on Linux in Docker). If any NEW test opens an async psycopg pool inside pytest, use run_with_pool() from test_break_on_purpose.py.
 - [Dec 4] Step 4 DONE on my machine (27 tests, load PASS). Step 5 files generated: migrations/002_idempotency_owner.sql, app/domain/idempotency.py, in-txn hook in domain/reservations.py, api/reservations.py (Idempotency-Key now REQUIRED: 400 if missing), tests/{helpers,conftest,test_idempotency}.py, harness/replay_idempotency.py; load_reserve now records responses. Sandbox: 36 tests pass; load 5000 PASS; replay of 500 AND 2000 random keys: 0 mismatches, db unchanged (reservations, ledger rows, stock totals). Throughput dropped ~146 -> ~99 req/s (extra round trips); revisit in Step 11.
 - [Dec 4] My Windows run of Step 5: 36 tests ok; load 5000 @200 conc: invariants held live (132 checks, 0 violations) but 5 'ReadError' (dropped connections) and only 19 req/s, p50 8s. Diagnosis: ReadError = outcome unknown; a real client retries with the SAME Idempotency-Key. Fix: harness/client.py post_with_retry (used by load + replay), tests/test_client_retry.py (transport that loses the response AFTER the server committed: 10 holds, not 20), Dockerfile `--timeout-keep-alive 75`. 37 tests pass in sandbox. Slow throughput on my laptop (Docker Desktop + 2 API + Postgres + client + live checker on few cores) is a PERF item for Step 11, not a correctness bug.
+- [Dec 4] Step 5 DONE on my machine (37 tests, load + 500-key replay PASS, pushed). Steps 6+7 MERGED and generated: migrations/003_checkout.sql; app/domain/{payment,saga,checkout}.py; app/api/checkout.py (POST /checkout, GET /orders/{id}); app/workers/recovery.py (saga recovery + payment reconciler, runs on every replica); sell_rows in inventory.py; mock provider harness/mock_payment/ (own Dockerfile, compose service `payment` on :9000, scripted via /admin/*); invariants now also check money/order/shipment consistency + unfinished sagas; harness/load_checkout.py; replay script generalised (--file). Sandbox: 53 tests pass; checkout load 1500 PASS and 1200 PASS (17 real 202 PAYMENT_UNKNOWN, resolved by worker); provider charged 317 cards = 317 CONFIRMED orders exactly; replay of 400 checkout keys: identical, db unchanged. NEXT: Step 8 (kill -9 chaos script), then Step 9 allocator.

@@ -95,6 +95,32 @@ def _run_checks(conn, expected, expect_no_reserved) -> list[Violation]:
          WHERE i.sold <> COALESCE(l.q, 0)"""):
         v.append(Violation("SOLD_NOT_EXPLAINED", sku, node, f"sold={sold} but consumed reservation lines={lines}"))
 
+    # MONEY: a confirmed order must be paid; a declined/failed order must NEVER have been charged.
+    for oid, status, pay in _rows(conn, """
+        SELECT o.id, o.status, p.status FROM orders o LEFT JOIN payments p ON p.order_id = o.id
+         WHERE (o.status = 'CONFIRMED' AND COALESCE(p.status, '') <> 'CHARGED')
+            OR (o.status IN ('FAILED', 'PAYMENT_DECLINED') AND p.status = 'CHARGED')"""):
+        v.append(Violation("ORDER_PAYMENT_MISMATCH", str(oid), "-", f"order={status} payment={pay}"))
+
+    # STOCK <-> ORDER: an order is CONFIRMED exactly when its reservation was CONSUMED (stock sold).
+    for oid, ostatus, rstatus in _rows(conn, """
+        SELECT o.id, o.status, r.status FROM orders o JOIN reservations r ON r.id = o.reservation_id
+         WHERE (o.status = 'CONFIRMED') <> (r.status = 'CONSUMED')"""):
+        v.append(Violation("ORDER_STOCK_MISMATCH", str(oid), "-", f"order={ostatus} reservation={rstatus}"))
+
+    # Shipments must cover exactly the reserved lines, and only from nodes that held the stock.
+    for (oid,) in _rows(conn, """
+        SELECT o.id FROM orders o WHERE o.status = 'CONFIRMED' AND
+          (SELECT COALESCE(sum(sl.qty), 0) FROM shipment_lines sl JOIN shipments s ON s.id = sl.shipment_id
+            WHERE s.order_id = o.id) <> (SELECT COALESCE(sum(rl.qty), 0) FROM reservation_lines rl
+            WHERE rl.reservation_id = o.reservation_id)"""):
+        v.append(Violation("SHIPMENT_QTY_MISMATCH", str(oid), "-", "shipped units differ from reserved units"))
+    for oid, node in _rows(conn, """
+        SELECT o.id, s.node_id FROM shipments s JOIN orders o ON o.id = s.order_id
+         WHERE NOT EXISTS (SELECT 1 FROM reservation_lines rl
+                            WHERE rl.reservation_id = o.reservation_id AND rl.node_id = s.node_id)"""):
+        v.append(Violation("ALLOCATED_TO_NODE_WITHOUT_STOCK", str(oid), node, "shipment node held no reserved stock"))
+
     if expected is not None:
         seen = {}
         for sku, node, init, safety in _rows(conn, "SELECT sku_id, node_id, initial, safety_stock FROM inventory"):
@@ -109,6 +135,9 @@ def _run_checks(conn, expected, expect_no_reserved) -> list[Violation]:
     if expect_no_reserved:
         for sku, node, r in _rows(conn, "SELECT sku_id, node_id, reserved FROM inventory WHERE reserved > 0"):
             v.append(Violation("LEAKED_RESERVATION", sku, node, f"reserved={r} but none should remain"))
+        for sid, state in _rows(conn, "SELECT id, state FROM sagas WHERE state NOT IN "
+                                      "('COMPLETED', 'PAYMENT_DECLINED', 'FAILED')"):
+            v.append(Violation("UNFINISHED_SAGA", str(sid), "-", f"state={state} but all sagas should be settled"))
     return v
 
 

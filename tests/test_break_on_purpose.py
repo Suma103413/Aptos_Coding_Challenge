@@ -23,7 +23,8 @@ from app.domain import inventory, reservations
 DB_URL = os.environ.get("DATABASE_URL", "postgresql://app:app@localhost:5432/inventory")
 STAMPEDE = 30
 STOCK = 5
-TABLES = ("nodes", "inventory", "reservations", "reservation_lines", "stock_movements")
+TABLES = ("nodes", "inventory", "reservations", "reservation_lines", "stock_movements",
+          "orders", "payments", "sagas", "shipments", "shipment_lines")
 UNGUARDED_SQL = (
     "UPDATE inventory SET available = available - %(q)s, reserved = reserved + %(q)s "
     "WHERE sku_id = %(sku)s AND node_id = %(node)s"  # <- the 'AND available - safety_stock >= q' guard is gone
@@ -112,3 +113,16 @@ def test_checker_flags_leaked_reservations_when_none_expected(scratch):
     assert invariants.check(DB_URL, schema=scratch) == []                       # consistent while held
     kinds = {v.kind for v in invariants.check(DB_URL, schema=scratch, expect_no_reserved=True)}
     assert kinds == {"LEAKED_RESERVATION"}
+
+
+def test_checker_detects_money_that_does_not_add_up(scratch):
+    """Customer charged but order failed, and order confirmed but never paid: both must be flagged."""
+    with psycopg.connect(DB_URL, autocommit=True) as c:
+        c.execute(f"INSERT INTO {scratch}.orders (reservation_id, status, payment_key) VALUES (gen_random_uuid(), 'FAILED', 'p1')")
+        c.execute(f"INSERT INTO {scratch}.payments (payment_key, order_id, status) "
+                  f"SELECT 'p1', id, 'CHARGED' FROM {scratch}.orders WHERE payment_key = 'p1'")
+        c.execute(f"INSERT INTO {scratch}.orders (reservation_id, status, payment_key) VALUES (gen_random_uuid(), 'CONFIRMED', 'p2')")
+        c.execute(f"INSERT INTO {scratch}.payments (payment_key, order_id, status) "
+                  f"SELECT 'p2', id, 'DECLINED' FROM {scratch}.orders WHERE payment_key = 'p2'")
+    found = [x for x in invariants.check(DB_URL, schema=scratch) if x.kind == "ORDER_PAYMENT_MISMATCH"]
+    assert len(found) == 2

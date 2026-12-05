@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -34,7 +35,7 @@ def db_fingerprint():
 
 
 async def run(args) -> int:
-    recorded = json.loads(RESPONSES_PATH.read_text())
+    recorded = json.loads(Path(args.file).read_text())
     picks = random.Random(args.seed).sample(recorded, min(args.n, len(recorded)))
     urls = args.urls.split(",")
     before = db_fingerprint()
@@ -45,7 +46,7 @@ async def run(args) -> int:
         async def one(i, rec):
             nonlocal not_flagged
             async with sem:
-                r, _, _ = await post_with_retry(client, f"{urls[i % len(urls)]}/reservations", rec["request"], rec["key"])
+                r, _, _ = await post_with_retry(client, f"{urls[i % len(urls)]}{rec.get('path', '/reservations')}", rec["request"], rec["key"])
             if r is None:
                 mismatches.append((rec["key"], rec["code"], "no response"))
                 return
@@ -73,6 +74,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=500)
     ap.add_argument("--seed", type=int, default=5)
+    ap.add_argument("--file", default=str(RESPONSES_PATH), help="responses file: harness/out/responses.json or responses_checkout.json")
     ap.add_argument("--urls", default="http://localhost:8001,http://localhost:8002")
     sys.exit(asyncio.run(run(ap.parse_args())))
 

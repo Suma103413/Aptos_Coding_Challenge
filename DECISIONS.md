@@ -161,3 +161,35 @@ Rejected: Redis SETNX locks (cannot be atomic with the DB write), storing the re
 Risks: no TTL cleanup of old keys; polling instead of LISTEN/NOTIFY; lease must exceed worst-case handler time
 (reservation handler is milliseconds; checkout will use saga state instead, see Step 6 note in STATE.md).
 Status: LOCKED
+
+## D-018 Checkout saga: compare-and-set transitions, atomic money+stock steps, lease (Steps 6-8)
+States: RESERVATION_CONFIRMED -> PAYMENT_PENDING -> PAID -> COMPLETED; PAYMENT_PENDING -> PAYMENT_DECLINED;
+PAYMENT_PENDING -> PAYMENT_UNKNOWN -> PAID | FAILED. (ALLOCATING unused.)
+- Each transition is `UPDATE sagas SET state=new WHERE id=? AND state=old`; losing the race = SagaConflict = re-read.
+- PAYMENT_PENDING is persisted BEFORE the provider call; the call carries payment_key = "pay-<order id>" (deterministic),
+  so repeating it after a crash is safe. The provider call is never inside a DB transaction.
+- PAID -> COMPLETED is ONE transaction: reserved->sold, reservation CONSUMED, shipments per node, order CONFIRMED.
+  Decline/failure is ONE transaction: reserved->available, reservation RELEASED, payment, order, saga.
+  So there is no half-undone state to recover from ("undo exactly what was done").
+- Per-saga LEASE (lease_owner, lease_until, 15 s). The creating request owns it; if its replica dies the lease expires and the
+  recovery worker on ANY replica claims it with an atomic UPDATE and resumes from the persisted state. Answers
+  "what is persisted, who resumes": the saga row + payments row in Postgres; the recovery loop on each replica.
+- Checkout idempotency: orders.idempotency_key (UNIQUE). A takeover of the idempotency key FINDS the existing order by key and
+  resumes its saga; it never creates a second order. The cart form of /checkout creates hold + order + saga in ONE transaction.
+Rejected: a distributed lock/Redis; running the provider call inside a DB transaction (holds row locks during network I/O);
+separate "release" saga states (crash windows).
+Status: LOCKED
+
+## D-019 Payment UNKNOWN (Step 7)
+Timeout/5xx/connection error => UNKNOWN, never "failed". Stock stays HELD (reserved), order PAYMENT_UNKNOWN, API returns 202.
+Reconciler (same recovery loop; retry schedule = lease backoff 2 s) asks the provider by payment_key:
+CHARGED -> PAID -> allocate; DECLINED/NOT_CHARGED -> release, order FAILED; NOT_FOUND -> VOID first (fences a late-arriving
+charge at the provider) then release; PROCESSING/unreachable -> keep waiting until the deadline, then VOID: VOIDED -> release,
+CHARGED -> continue. Tradeoff: stock is held longer during a provider outage; chosen over overselling or double charging.
+Invariant checked by the harness: an order is CONFIRMED iff its payment is CHARGED (no charge without goods, no goods without charge).
+Status: LOCKED
+
+## D-020 Mock provider lives in harness/ and models real-provider behaviour
+Idempotent per payment_key, void tombstones late charges, timeouts hide the truth (settles after N s), outcomes scriptable via /admin
+for deterministic tests. Default seeded rates 15% decline, 5% timeout (50/50 charged).
+Status: LOCKED
